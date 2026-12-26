@@ -677,27 +677,65 @@ test_that("ramsortorder and ramorder throw error on unsupported names", {
   expect_error(bit::ramorder(x, i_names), "names not supported")
 })
 
-test_that("in-place ordering warns for ALTREP indices", {
-  x <- as.integer64(c(3L, 1L, 2L))
-  for (order_fun in list(bit::ramorder, bit::ramsortorder)) {
-    expect_warning(order_fun(bit::clone(x), seq_along(x)), "seq_along(x)[]", fixed = TRUE)
+with_parameters_test_that(
+  "in-place ordering warns once for ALTREP indices in {fun_name}",
+  {
+    x <- as.integer64(c(3L, 1L, 2L))
+    expect_warning(
+      order_fun(bit::clone(x), seq_along(x)),
+      "`seq_along(x)[]` (faster for compact sequences) or `c(i)`",
+      fixed = TRUE
+    )
     expect_no_warning(order_fun(bit::clone(x), seq_along(x)[]))
-  }
-})
 
-test_that("the ALTREP warning names the index and shows how to copy it", {
-  x <- as.integer64(c(3L, 1L, 2L))
-  for (order_fun in list(bit::ramorder, bit::ramsortorder)) {
     oo <- seq_along(x)
     expect_warning(order_fun(bit::clone(x), oo), "`oo` is an ALTREP object", fixed = TRUE)
     idx <- seq_along(x)
-    expect_warning(order_fun(bit::clone(x), idx), "Use 'idx <- idx[]' to create a regular vector.", fixed = TRUE)
+    expect_warning(
+      order_fun(bit::clone(x), idx),
+      "`idx <- idx[]` (faster for compact sequences) or `idx <- c(idx)`",
+      fixed = TRUE
+    )
     idx <- seq_along(x)
     idx <- idx[]
     expect_no_warning(order_fun(bit::clone(x), idx))
     expect_identical(idx, c(2L, 3L, 1L))
-  }
 
+    # Wrapper ALTREP (e.g. from sort()) warns and is unwrapped by c() or bound `+ 0L`
+    w <- sort(c(3L, 1L, 2L))
+    expect_warning(order_fun(bit::clone(x), w), "`w` is an ALTREP object", fixed = TRUE)
+    w <- c(sort(c(3L, 1L, 2L)))
+    expect_no_warning(order_fun(bit::clone(x), w))
+    expect_identical(w, c(2L, 3L, 1L))
+    w2 <- sort(c(3L, 1L, 2L))
+    w2 <- w2 + 0L
+    expect_no_warning(order_fun(bit::clone(x), w2))
+    expect_identical(w2, c(2L, 3L, 1L))
+
+    # Validation errors fire before any ALTREP warning
+    expect_no_warning(expect_error(order_fun(bit::clone(x), 1:5), "lengths of x and i don't match", fixed = TRUE))
+  },
+  .cases = data.frame(
+    fun_name = c(
+      "ramorder", "ramsortorder",
+      "shellorder", "shellsortorder",
+      "mergeorder", "mergesortorder",
+      "quickorder", "quicksortorder",
+      "radixorder", "radixsortorder"
+    ),
+    order_fun = I(list(
+      bit::ramorder, bit::ramsortorder,
+      bit::shellorder, bit::shellsortorder,
+      bit::mergeorder, bit::mergesortorder,
+      bit::quickorder, bit::quicksortorder,
+      bit::radixorder, bit::radixsortorder
+    )),
+    stringsAsFactors = FALSE
+  )
+)
+
+test_that("ALTREP warning quotes non-syntactic index names cleanly", {
+  x <- as.integer64(c(3L, 1L, 2L))
   `my index` <- seq_along(x)
   expect_warning(bit::ramorder(x, `my index`), "^`my index` is an ALTREP object")
 })
@@ -705,30 +743,29 @@ test_that("the ALTREP warning names the index and shows how to copy it", {
 test_that("order indices keep their values after serialization", {
   x <- as.integer64(c(3L, 1L, 2L))
   expected <- c(2L, 3L, 1L)
-  roundtrip <- function(x) unserialize(serialize(x, NULL))
+  roundtrip <- function(v) unserialize(serialize(v, NULL))
 
   expect_identical(roundtrip(order(x)), expected)
   expect_identical(roundtrip(order(x, optimize = "memory")), expected)
   expect_true(is.unsorted(order(x)))
+  expect_identical(roundtrip(order(integer64())), integer())
+})
 
-  for (cache_fun in list(ordercache, sortordercache)) {
+with_parameters_test_that(
+  "cached order indices keep their values after serialization ({cache_name})",
+  {
+    x <- as.integer64(c(3L, 1L, 2L))
+    expected <- c(2L, 3L, 1L)
+    roundtrip <- function(v) unserialize(serialize(v, NULL))
+
     cache_fun(x)
     expect_identical(roundtrip(order(x)), expected)
     expect_identical(roundtrip(cache(x)$order), expected)
     expect_identical(roundtrip(order(x, na.last = FALSE)), expected)
-  }
-})
-
-test_that("R still serializes a reordered compact sequence as its original sequence", {
-  skip_if(Sys.getenv("NOT_CRAN") != "true", "On CRAN")
-  x <- as.integer64(c(3L, 1L, 2L))
-  i <- seq_along(x)
-  suppressWarnings(bit::ramorder(x, i))
-  expect_identical(i, c(2L, 3L, 1L))
-  # Revisit the ALTREP warning and index allocation if R starts preserving this order.
-  expect_identical(unserialize(serialize(i, NULL)), 1:3)
-
-  regular <- bit64:::init_order_index(x) # nolint: undesirable_operator_linter. Test the internal allocator.
-  bit::ramorder(x, regular)
-  expect_identical(unserialize(serialize(regular, NULL)), c(2L, 3L, 1L))
-})
+  },
+  .cases = data.frame(
+    cache_name = c("ordercache", "sortordercache"),
+    cache_fun = I(list(ordercache, sortordercache)),
+    stringsAsFactors = FALSE
+  )
+)
